@@ -177,15 +177,16 @@ def use_daily_budget(receipt_id):
 def extract(bucket, key):
     doc = {"S3Object": {"Bucket": bucket, "Name": key}}
     data = parse_expense(textract.analyze_expense(Document=doc))
-    if data is None or data["total"] is None:
+    if data is None or not data["total"]:            # no total, or a 0.00 total, means it couldn't read it
         lines = [b["Text"] for b in textract.detect_document_text(Document=doc)["Blocks"]
                  if b["BlockType"] == "LINE"]
         fallback = parse_text_lines(lines)
         if data is None or fallback["total"] is not None:
-            # keep anything AnalyzeExpense did find (e.g. the date) and fill the gaps
-            data = {**fallback, **{k: v for k, v in (data or {}).items()
-                                   if v not in (None, [], {}) and k not in ("source", "min_confidence")}}
-            data["source"] = "text_fallback"
+            # When AnalyzeExpense misses the total, its line items and subtotal are unreliable too.
+            # Keep only the store, date and currency it found, and take everything else from the fallback.
+            kept = {k: v for k, v in (data or {}).items()
+                    if k in ("store", "date", "date_raw", "currency") and v not in (None, "")}
+            data = {**fallback, **kept, "source": "text_fallback"}
     return data
 
 

@@ -13,9 +13,12 @@ CURRENCIES = {"$": "USD", "€": "EUR", "£": "GBP", "EGP": "EGP", "E£": "EGP",
 DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫٬", "01234567890123456789.,")
 
 # Words that mark the final total line, strongest first
-TOTAL_KEYWORDS = ["الإجمالي", "الاجمالي", "إجمالي", "اجمالي", "المطلوب", "الصافي", "المجموع",
-                  "grand total", "total due", "net total", "total"]
+# Words that mark the final total; the amount due (المطلوب) is the most reliable on Egyptian receipts
+TOTAL_KEYWORDS = ["المطلوب", "الإجمالي", "الاجمالي", "إجمالي", "اجمالي", "الصافي", "المجموع",
+                  "grand total", "total due", "amount due", "net total", "total"]
 SUBTOTAL_HINTS = ["sub", "قبل", "فرعي"]
+# Currency words that may sit next to the amount on its own line
+CURRENCY_WORDS = ["جنيه مصري", "جنيه", "ج.م", "egp", "le", "l.e", "e£"]
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 DATE_IN_TEXT = re.compile(r"\b(\d{1,4}[/\-.]\d{1,2}[/\-.]\d{2,4})\b")
 
@@ -115,29 +118,49 @@ def parse_expense(response):
     }
 
 
+def amount_only(line):
+    """The amount on a line that holds nothing but a number (and maybe a currency word), else None."""
+    rest = line.lower()
+    for word in CURRENCY_WORDS:
+        rest = rest.replace(word, " ")
+    rest = re.sub(r"[\s:.,\-]", "", NUMBER.sub("", rest))
+    return parse_amount(line) if not rest else None
+
+
+def total_candidates(clean):
+    """Amounts printed next to a total keyword.
+
+    Arabic receipts put the amount to the LEFT of its label, so OCR (which reads left to right)
+    often returns the amount on the line BEFORE the label. So we look at the label's own line,
+    then the line before and the line after (those only when they hold nothing but an amount).
+    """
+    found = []
+    for i, line in enumerate(clean):
+        low = line.lower()
+        if not any(kw in low for kw in TOTAL_KEYWORDS) or any(h in low for h in SUBTOTAL_HINTS):
+            continue
+        same = None if DATE_IN_TEXT.search(line) else parse_amount(line)
+        before = amount_only(clean[i - 1]) if i > 0 else None
+        after = amount_only(clean[i + 1]) if i + 1 < len(clean) else None
+        for amt in (same, before, after):
+            if amt is not None and amt > 0:       # a receipt total is never zero (0.00 is usually the change)
+                found.append(amt)
+                break
+    return found
+
+
 def parse_text_lines(lines):
     """Fallback for receipts AnalyzeExpense can't structure (e.g. Arabic).
 
-    Finds the total next to a total keyword (same line, else the next line with a number),
-    the first date-looking string, and uses the first line with letters as the store name.
+    The total is the amount that appears most often next to total keywords (on Egyptian receipts the
+    total, the amount due and the amount paid usually repeat it); ties go to the larger amount.
+    The date is the first date-looking string, and the store is the first line with letters.
     """
     clean = [normalize(l).strip() for l in lines if l and l.strip()]
-    total = None
-    for kw in TOTAL_KEYWORDS:
-        for i, line in enumerate(clean):
-            low = line.lower()
-            if kw in low and not any(h in low for h in SUBTOTAL_HINTS):
-                for cand in (line, clean[i + 1] if i + 1 < len(clean) else ""):
-                    amt = parse_amount(cand)
-                    if amt is not None and not DATE_IN_TEXT.search(cand):
-                        total = amt
-                        break
-            if total is not None:
-                break
-        if total is not None:
-            break
+    candidates = total_candidates(clean)
+    total = max(set(candidates), key=lambda a: (candidates.count(a), a)) if candidates else None
     date = next((d for d in (parse_date(l) for l in clean if DATE_IN_TEXT.search(l)) if d), None)
-    store = next((l for l in clean if re.search(r"[A-Za-z؀-ۿ]{2,}", l)), None)
+    store = next((l for l in clean if re.search(r"[A-Za-z\u0600-\u06FF]{2,}", l)), None)
     currency = next((c for c in (detect_currency(l) for l in clean) if c), None)
     return {
         "store": store, "date_raw": None, "date": date, "total": total,

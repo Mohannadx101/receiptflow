@@ -136,3 +136,21 @@ def test_retry_does_not_use_budget_twice(env):
     assert app.use_daily_budget("r1") is True
     assert app.use_daily_budget("r1") is True                          # SQS retry of the same receipt
     assert app.use_daily_budget("r2") is False                         # a new receipt is over the limit
+
+
+def test_fallback_drops_unreliable_expense_items(env):
+    app, s3, table = env
+    s3.put_object(Bucket="test-bucket", Key="receipts/u1/eg.png", Body=PNG + b"eg")
+    def f(t, text):
+        return {"Type": {"Text": t}, "ValueDetection": {"Text": text, "Confidence": 90}}
+    app.textract.analyze_expense.return_value = {"ExpenseDocuments": [{
+        "SummaryFields": [f("VENDOR_NAME", "اسواق القصر"), f("INVOICE_RECEIPT_DATE", "2026/11/17"),
+                          f("SUBTOTAL", "13.13"), f("TOTAL", "0.00")],
+        "LineItemGroups": [{"LineItems": [{"LineItemExpenseFields": [f("ITEM", "15gs 4 was"), f("PRICE", "11.00")]}]}]}]}
+    from test_parser import EGYPT_RECEIPT
+    app.textract.detect_document_text.return_value = {"Blocks": [{"BlockType": "LINE", "Text": t} for t in EGYPT_RECEIPT]}
+    app.process_receipt("test-bucket", "receipts/u1/eg.png")
+    item = get(table, "eg")
+    assert str(item["total"]) == "94.50" and item["source"] == "text_fallback"
+    assert item["store"] == "اسواق القصر" and item["date"] == "2026-11-17"
+    assert "items" not in item and "subtotal" not in item     # garbage from AnalyzeExpense dropped

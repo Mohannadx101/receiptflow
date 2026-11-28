@@ -83,3 +83,27 @@ def test_categories():
     assert categorize("Uber BV") == "Transport"
     assert categorize("M") == "Other"
     assert categorize(None) == "Other"
+
+
+# Lines in the order Textract returns them for a real Egyptian supermarket receipt layout:
+# amounts sit to the LEFT of their Arabic labels, so each amount comes before its label.
+EGYPT_RECEIPT = ["اسواق القصر", "0127001666 - 035304111", "بيان اسعار", "PM 02:02 2026/11/17", "التاريخ /",
+                 "52913", "رقم", "الإجمالي السعر الكمية اسم الصنف الكود", "15.00 15.00 1 بيبسي بلاستيك 390 مللي 622300136",
+                 "47.50 380.0 0.12 تركي فديم 10011", "11.00 11.00 1 كوفي بريك موكا 622300027",
+                 "13.13", "عدد القطع:", "Cash", "طريقة الدفع:", "94.50", "الاجمالي:", "0", "خدمة توصيل:",
+                 "94.50 جنيه مصري", "المطلوب", "94.50", "المدفوع:", "0.00", "الباقي:"]
+
+
+def test_egyptian_receipt_amount_before_label():
+    r = parse_text_lines(EGYPT_RECEIPT)
+    assert r["total"] == Decimal("94.50")            # not 0 (delivery), not 0.00 (change), not 13.13 (item count)
+    assert r["store"] == "اسواق القصر" and r["date"] == "2026-11-17" and r["currency"] == "EGP"
+
+
+def test_zero_is_never_a_total():
+    assert parse_text_lines(["Shop", "Total", "0.00"])["total"] is None
+
+
+def test_neighbour_line_with_other_words_is_ignored():
+    # the line after "Total" is another label with a number, not the total
+    assert parse_text_lines(["Shop", "Total 120.00", "Cash 200.00", "Change 80.00"])["total"] == Decimal("120.00")
