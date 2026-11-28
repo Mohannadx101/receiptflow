@@ -1,0 +1,86 @@
+"""End-to-end processor flow against fake S3/DynamoDB (moto) and a stubbed Textract."""
+import importlib
+import os
+import sys
+from pathlib import Path
+from unittest import mock
+
+import boto3
+import pytest
+from moto import mock_aws
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "functions" / "processor"))
+from test_parser import SAMPLE  # noqa: E402
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"fake image bytes"
+
+
+@pytest.fixture
+def env():
+    os.environ.update(TABLE_NAME="receiptflow", AWS_DEFAULT_REGION="eu-west-3",
+                      AWS_ACCESS_KEY_ID="x", AWS_SECRET_ACCESS_KEY="x")
+    with mock_aws():
+        s3 = boto3.client("s3")
+        s3.create_bucket(Bucket="test-bucket", CreateBucketConfiguration={"LocationConstraint": "eu-west-3"})
+        boto3.client("dynamodb").create_table(
+            TableName="receiptflow", BillingMode="PAY_PER_REQUEST",
+            AttributeDefinitions=[{"AttributeName": n, "AttributeType": "S"} for n in ("PK", "SK")],
+            KeySchema=[{"AttributeName": "PK", "KeyType": "HASH"}, {"AttributeName": "SK", "KeyType": "RANGE"}])
+        import app
+        importlib.reload(app)
+        app.textract = mock.MagicMock()
+        app.textract.analyze_expense.return_value = SAMPLE
+        yield app, s3, boto3.resource("dynamodb").Table("receiptflow")
+
+
+def get(table, rid):
+    return table.get_item(Key={"PK": "USER#u1", "SK": f"RECEIPT#{rid}"})["Item"]
+
+
+def test_receipt_goes_to_needs_review(env):
+    app, s3, table = env
+    s3.put_object(Bucket="test-bucket", Key="receipts/u1/r1.png", Body=PNG)
+    app.process_receipt("test-bucket", "receipts/u1/r1.png")
+    item = get(table, "r1")
+    assert item["status"] == "NEEDS_REVIEW" and str(item["total"]) == "16.03"
+    assert item["GSI1SK"] == "2025-11-24#r1"
+
+
+def test_duplicate_is_caught_and_retry_is_not(env):
+    app, s3, table = env
+    for k in ("r1", "r2"):
+        s3.put_object(Bucket="test-bucket", Key=f"receipts/u1/{k}.png", Body=PNG)
+    app.process_receipt("test-bucket", "receipts/u1/r1.png")
+    app.process_receipt("test-bucket", "receipts/u1/r1.png")            # SQS retry of same upload
+    assert get(table, "r1")["status"] == "NEEDS_REVIEW"
+    app.process_receipt("test-bucket", "receipts/u1/r2.png")            # same image, new upload
+    assert get(table, "r2")["status"] == "DUPLICATE" and get(table, "r2")["duplicateOf"] == "r1"
+    assert app.textract.analyze_expense.call_count == 2         # duplicate never hit Textract
+
+
+def test_fake_file_rejected(env):
+    app, s3, table = env
+    s3.put_object(Bucket="test-bucket", Key="receipts/u1/bad.png", Body=b"not an image")
+    app.process_receipt("test-bucket", "receipts/u1/bad.png")
+    assert get(table, "bad")["status"] == "REJECTED"
+
+
+def test_textract_error_raises_for_retry(env):
+    app, s3, table = env
+    s3.put_object(Bucket="test-bucket", Key="receipts/u1/broken.png", Body=PNG)
+    app.textract.analyze_expense.side_effect = Exception("UnsupportedDocumentException")
+    with pytest.raises(Exception):
+        app.process_receipt("test-bucket", "receipts/u1/broken.png")
+    assert get(table, "broken")["status"] == "PROCESSING"
+
+
+def test_fallback_used_when_no_total(env):
+    app, s3, table = env
+    s3.put_object(Bucket="test-bucket", Key="receipts/u1/ar.png", Body=PNG)
+    app.textract.analyze_expense.return_value = {"ExpenseDocuments": [{"SummaryFields": []}]}
+    app.textract.detect_document_text.return_value = {"Blocks": [
+        {"BlockType": "LINE", "Text": t} for t in ["صيدلية النور", "٢٤/١١/٢٠٢٥", "الإجمالي ١٢٠٫٥٠"]]}
+    app.process_receipt("test-bucket", "receipts/u1/ar.png")
+    item = get(table, "ar")
+    assert item["source"] == "text_fallback" and str(item["total"]) == "120.50"
+    assert item["status"] == "NEEDS_REVIEW" and item["store"] == "صيدلية النور"
