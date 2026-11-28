@@ -27,7 +27,7 @@ Built as the Cloud Computing course project (Fall 2026) at Future University in 
 - Confidence check: unclear receipts are flagged for review instead of trusted blindly
 - Duplicate detection: the same photo is never counted twice, and never sent to Textract twice
 - Arabic receipts: fallback parser for totals like "الإجمالي" and Arabic-Indic digits
-- Monthly dashboard: total, change vs last month, spending by category
+- Monthly dashboard: total, change vs last month, spending by category (amounts in different currencies are shown separately, never added together)
 - Monthly summary email
 - Monitoring dashboard and alarms
 

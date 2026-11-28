@@ -35,6 +35,8 @@ export interface Receipt extends ReceiptSummary {
 
 export interface MonthSummary {
   month: string;
+  /** The month's main currency. Amounts are never added across currencies. */
+  currency: string;
   total: number;
   byCategory: Record<Category, number>;
   receiptCount: number;
@@ -42,6 +44,7 @@ export interface MonthSummary {
   previousMonth: string;
   previousTotal: number;
   changePercent: number | null;
+  otherCurrencies: { currency: string; total: number; receiptCount: number }[];
 }
 
 export interface UploadTicket {

@@ -26,6 +26,7 @@ USER_POOL_ID = os.environ["USER_POOL_ID"]
 SENDER = os.environ["SENDER_EMAIL"]
 WEBSITE = os.environ.get("WEBSITE_URL", "")
 CATEGORIES = ["Groceries", "Food", "Transport", "Pharmacy", "Shopping", "Other"]
+HOME_CURRENCY = os.environ.get("HOME_CURRENCY", "EGP")
 
 
 def handler(event, context):
@@ -64,6 +65,7 @@ def confirmed_users():
 
 
 def month_totals(user_id, month):
+    """Totals for one month, kept separate per currency: {"EGP": {...}, "USD": {...}}."""
     items, start = [], None
     while True:
         kwargs = {"IndexName": "GSI1",
@@ -75,31 +77,49 @@ def month_totals(user_id, month):
         start = page.get("LastEvaluatedKey")
         if not start:
             break
-    by_cat = {c: Decimal("0") for c in CATEGORIES}
-    count = review = 0
-    currencies = {}
+    per = {}
     for i in items:
         if i.get("status") not in ("DONE", "NEEDS_REVIEW") or i.get("total") is None:
             continue
-        cat = i.get("category") if i.get("category") in by_cat else "Other"
-        by_cat[cat] += i["total"]
-        count += 1
-        review += i["status"] == "NEEDS_REVIEW"
-        currencies[i.get("currency") or "EGP"] = currencies.get(i.get("currency") or "EGP", 0) + 1
-    currency = max(currencies, key=currencies.get) if currencies else "EGP"
-    return {"total": sum(by_cat.values()), "byCategory": by_cat, "receiptCount": count,
-            "needsReviewCount": review, "currency": currency}
+        bucket = per.setdefault(i.get("currency") or HOME_CURRENCY, empty_totals())
+        cat = i.get("category") if i.get("category") in CATEGORIES else "Other"
+        bucket["byCategory"][cat] += i["total"]
+        bucket["total"] += i["total"]
+        bucket["receiptCount"] += 1
+        bucket["needsReviewCount"] += i["status"] == "NEEDS_REVIEW"
+    return per
+
+
+def empty_totals():
+    return {"total": Decimal("0"), "byCategory": {c: Decimal("0") for c in CATEGORIES},
+            "receiptCount": 0, "needsReviewCount": 0}
+
+
+def main_currency(per_currency):
+    """Currency with the most receipts; ties go to the home currency, then the bigger total."""
+    if not per_currency:
+        return None
+    return max(per_currency, key=lambda c: (per_currency[c]["receiptCount"], c == HOME_CURRENCY,
+                                            per_currency[c]["total"]))
 
 
 def build_report(user_id, month):
+    """Never adds amounts across currencies: main currency in full, others listed separately."""
     this = month_totals(user_id, month)
     y, m = map(int, month.split("-"))
     before = previous_month(date(y, m, 1))
     last = month_totals(user_id, before)
+    currency = main_currency(this) or main_currency(last) or HOME_CURRENCY
+    main = this.get(currency, empty_totals())
+    previous = last.get(currency, empty_totals())["total"]
     change = None
-    if last["total"]:
-        change = round(float((this["total"] - last["total"]) / last["total"] * 100), 1)
-    return {"month": month, **this, "previousMonth": before, "previousTotal": last["total"], "changePercent": change}
+    if previous:
+        change = round(float((main["total"] - previous) / previous * 100), 1)
+    others = sorted(((c, v["total"]) for c, v in this.items() if c != currency), key=lambda o: -o[1])
+    return {"month": month, "currency": currency, "total": main["total"], "byCategory": main["byCategory"],
+            "receiptCount": sum(v["receiptCount"] for v in this.values()),
+            "needsReviewCount": sum(v["needsReviewCount"] for v in this.values()),
+            "previousMonth": before, "previousTotal": previous, "changePercent": change, "otherCurrencies": others}
 
 
 def month_name(month):
@@ -119,6 +139,8 @@ def render(report):
     else:
         word = "more" if report["changePercent"] > 0 else "less"
         change = f"{abs(report['changePercent'])}% {word} than {month_name(report['previousMonth'])}."
+    also = ", ".join(fmt(v, c) for c, v in report.get("otherCurrencies", []))
+    also_line = f"Also spent in other currencies: {also}." if also else ""
     review = report["needsReviewCount"]
     review_line = (f"{review} receipt{'s' if review != 1 else ''} still need{'s' if review == 1 else ''} a quick check."
                    if review else "Every receipt has been checked.")
@@ -126,7 +148,7 @@ def render(report):
     text = "\n".join([
         f"Your spending for {name}",
         f"Total: {fmt(report['total'], cur)} across {report['receiptCount']} receipts",
-        change, "",
+        change, also_line, "",
         *[f"  {c}: {fmt(v, cur)}" for c, v in rows], "",
         review_line,
         f"Open ReceiptFlow: {WEBSITE}" if WEBSITE else "",
@@ -142,7 +164,7 @@ def render(report):
     <h1 style="font-size:20px;margin:0 0 4px">Your spending for {html.escape(name)}</h1>
     <p style="color:#5a6774;margin:0 0 16px">{report['receiptCount']} receipts</p>
     <p style="font-family:Courier,monospace;font-size:26px;font-weight:bold;margin:0">{fmt(report['total'], cur)}</p>
-    <p style="color:#5a6774;margin:4px 0 16px">{html.escape(change)}</p>
+    <p style="color:#5a6774;margin:4px 0 16px">{html.escape(change)}{(" " + html.escape(also_line)) if also_line else ""}</p>
     <table style="width:100%;border-top:2px dashed #d2dae1;font-family:Courier,monospace;font-size:14px">{cat_rows}</table>
     <p style="margin-top:16px">{html.escape(review_line)}</p>
     {button}

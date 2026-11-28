@@ -126,6 +126,23 @@ def test_summary(api):
     assert body["total"] == 165.5 and body["receiptCount"] == 2 and body["needsReviewCount"] == 1
     assert body["byCategory"]["Groceries"] == 120.5 and body["byCategory"]["Food"] == 45
     assert body["previousTotal"] == 100 and body["changePercent"] == 65.5
+    assert body["currency"] == "EGP" and body["otherCurrencies"] == []
+
+
+def test_summary_never_adds_currencies(api):
+    app, table = api
+    for rid, total, cur in [("u1", "10.00", "USD"), ("e1", "14281.01", None)]:
+        item = {"PK": "USER#carol", "SK": f"RECEIPT#{rid}", "receiptId": rid, "date": "2026-11-28",
+                "GSI1PK": "USER#carol", "GSI1SK": f"2026-11-28#{rid}", "total": Decimal(total),
+                "category": "Food", "status": "DONE"}
+        if cur:
+            item["currency"] = cur
+        table.put_item(Item=item)
+    code, body = call(app, "GET /summary", user="carol", query={"month": "2026-11"})
+    assert code == 200
+    assert body["currency"] == "EGP" and body["total"] == 14281.01          # not 14291.01
+    assert body["otherCurrencies"] == [{"currency": "USD", "total": 10, "receiptCount": 1}]
+    assert body["receiptCount"] == 2
 
 
 def test_unknown_route(api):

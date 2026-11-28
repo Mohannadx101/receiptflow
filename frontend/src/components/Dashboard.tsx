@@ -32,7 +32,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
   const undated = (receipts ?? []).filter((r) => !r.date && r.updatedAt?.startsWith(month));
   const toReview = (receipts ?? []).filter((r) => r.status === "NEEDS_REVIEW");
   const shown = filter === "review" ? toReview : [...inMonth, ...undated];
-  const currency = inMonth.find((r) => r.currency)?.currency ?? "EGP";
+  const currency = summary?.currency ?? "EGP";
   const biggest = summary ? Math.max(...CATEGORIES.map((c) => summary.byCategory[c] ?? 0), 0) : 0;
 
   return (
@@ -52,6 +52,12 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
             <span>Total spent</span>
             <strong>{summary ? money(summary.total, currency) : "–"}</strong>
           </div>
+          {(summary?.otherCurrencies ?? []).map((o) => (
+            <div className="slip-row slip-other" key={o.currency}>
+              <span>Also in {o.currency}</span>
+              <span>{money(o.total, o.currency)}</span>
+            </div>
+          ))}
           {summary?.changePercent !== null && summary?.changePercent !== undefined && (
             <p className={`change ${summary.changePercent > 0 ? "up" : "down"}`}>
               {summary.changePercent > 0 ? "▲" : "▼"} {Math.abs(summary.changePercent)}% vs {monthLabel(summary.previousMonth)}

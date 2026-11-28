@@ -31,6 +31,7 @@ DAILY_LIMIT = int(os.environ.get("DAILY_UPLOAD_LIMIT", "50"))
 URL_TTL = 300  # presigned URLs live 5 minutes
 CONTENT_TYPES = {"image/jpeg": "jpg", "image/png": "png", "application/pdf": "pdf"}
 CATEGORIES = ["Groceries", "Food", "Transport", "Pharmacy", "Shopping", "Other"]
+HOME_CURRENCY = os.environ.get("HOME_CURRENCY", "EGP")   # used when a receipt shows no currency
 EDITABLE = {"store", "date", "total", "currency", "category"}
 LIST_FIELDS = ["receiptId", "status", "store", "date", "total", "currency", "category",
                "reviewReasons", "duplicateOf", "updatedAt"]
@@ -252,34 +253,63 @@ def validate_changes(changes):
 
 
 # ---------- GET /summary ----------
+# Totals are never added across currencies. The month's main currency (the one with the most
+# receipts) gets the full breakdown; any other currencies are listed separately.
 def summary(user, event):
     month = query_param(event, "month") or date.today().strftime("%Y-%m")
     if not MONTH.match(month):
         raise ApiError(400, "month must look like 2026-11")
-    this = month_totals(user, month)
     y, m = map(int, month.split("-"))
     prev = f"{y - 1}-12" if m == 1 else f"{y}-{m - 1:02d}"
-    last = month_totals(user, prev)
+    return build_summary(month_totals(user, month), month_totals(user, prev), month, prev)
+
+
+def build_summary(this, last, month, prev):
+    currency = main_currency(this) or main_currency(last) or HOME_CURRENCY
+    main = this.get(currency, empty_totals())
+    previous = last.get(currency, empty_totals())["total"]
     change = None
-    if last["total"]:
-        change = round((this["total"] - last["total"]) / last["total"] * 100, 1)
-    return {"month": month, **this, "previousMonth": prev, "previousTotal": last["total"],
-            "changePercent": change}
+    if previous:
+        change = round((main["total"] - previous) / previous * 100, 1)
+    others = sorted(({"currency": c, "total": v["total"], "receiptCount": v["receiptCount"]}
+                     for c, v in this.items() if c != currency), key=lambda o: -o["total"])
+    return {
+        "month": month, "currency": currency, "total": main["total"], "byCategory": main["byCategory"],
+        "receiptCount": sum(v["receiptCount"] for v in this.values()),
+        "needsReviewCount": sum(v["needsReviewCount"] for v in this.values()),
+        "previousMonth": prev, "previousTotal": previous, "changePercent": change,
+        "otherCurrencies": others,
+    }
+
+
+def main_currency(per_currency):
+    """Currency with the most receipts; ties go to the home currency, then the bigger total."""
+    if not per_currency:
+        return None
+    return max(per_currency, key=lambda c: (per_currency[c]["receiptCount"], c == HOME_CURRENCY,
+                                            per_currency[c]["total"]))
+
+
+def empty_totals():
+    return {"total": Decimal("0"), "byCategory": {c: Decimal("0") for c in CATEGORIES},
+            "receiptCount": 0, "needsReviewCount": 0}
 
 
 def month_totals(user, month):
+    """Totals for one month, kept separate per currency: {"EGP": {...}, "USD": {...}}."""
     items = query_all(IndexName="GSI1",
                       KeyConditionExpression=Key("GSI1PK").eq(pk(user)) & Key("GSI1SK").begins_with(month))
-    by_cat = {c: Decimal("0") for c in CATEGORIES}
-    counted = review = 0
+    per = {}
     for i in items:
         if i.get("status") not in ("DONE", "NEEDS_REVIEW") or i.get("total") is None:
             continue
-        by_cat[i.get("category") or "Other"] = by_cat.get(i.get("category") or "Other", Decimal("0")) + i["total"]
-        counted += 1
-        review += i["status"] == "NEEDS_REVIEW"
-    return {"total": sum(by_cat.values()), "byCategory": by_cat, "receiptCount": counted,
-            "needsReviewCount": review}
+        bucket = per.setdefault(i.get("currency") or HOME_CURRENCY, empty_totals())
+        cat = i.get("category") if i.get("category") in CATEGORIES else "Other"
+        bucket["byCategory"][cat] += i["total"]
+        bucket["total"] += i["total"]
+        bucket["receiptCount"] += 1
+        bucket["needsReviewCount"] += i["status"] == "NEEDS_REVIEW"
+    return per
 
 
 ROUTES = {

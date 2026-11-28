@@ -91,6 +91,7 @@ input:focus, select:focus { border-color: var(--stamp); outline: none; box-shado
 .slip-rule { border-top: 2px dashed var(--line); margin: 0.75rem 0; }
 .slip-total { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
 .slip-total strong { font-size: 1.6rem; font-weight: 600; }
+.slip-other { color: var(--muted); margin-top: 0.4rem; }
 
 /* ---------- auth ---------- */
 .auth {

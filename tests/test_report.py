@@ -70,6 +70,19 @@ def test_email_text(report):
     assert "https://d1.cloudfront.net" in body
 
 
+def test_report_keeps_currencies_apart(report):
+    app, me = report
+    table = boto3.resource("dynamodb").Table("receiptflow")
+    table.put_item(Item={"PK": f"USER#{me}", "SK": "RECEIPT#usd", "receiptId": "usd", "date": "2026-11-20",
+                         "GSI1PK": f"USER#{me}", "GSI1SK": "2026-11-20#usd", "total": Decimal("10"),
+                         "category": "Food", "status": "DONE", "currency": "USD"})
+    r = app.build_report(me, "2026-11")
+    assert r["currency"] == "EGP" and r["total"] == Decimal("1000")
+    assert r["otherCurrencies"] == [("USD", Decimal("10"))]
+    subject, text, _ = app.render(r)
+    assert "EGP 1,000.00" in subject and "Also spent in other currencies: USD 10.00." in text
+
+
 def test_handler_sends_only_to_users_with_receipts(report):
     app, _ = report
     assert app.handler({"month": "2026-11"}, None) == {"month": "2026-11", "sent": 1, "skippedNoReceipts": 1}
