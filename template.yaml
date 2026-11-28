@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: ReceiptFlow - serverless receipt scanner (Part 1, core pipeline)
+Description: ReceiptFlow - serverless receipt scanner and expense tracker
 
 Parameters:
   AlertEmail:
@@ -32,6 +32,12 @@ Resources:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [GET, POST]
+            AllowedOrigins: ["*"]          # Part 4 narrows this to the CloudFront domain
+            AllowedHeaders: ["*"]
+            MaxAge: 3000
       NotificationConfiguration:
         QueueConfigurations:
           - Event: s3:ObjectCreated:*
@@ -64,6 +70,9 @@ Resources:
           KeyType: HASH
         - AttributeName: SK
           KeyType: RANGE
+      TimeToLiveSpecification:     # old daily upload counters delete themselves
+        AttributeName: ttl
+        Enabled: true
       GlobalSecondaryIndexes:
         - IndexName: GSI1          # a user's receipts sorted by date (for the dashboard)
           KeySchema:
@@ -155,6 +164,116 @@ Resources:
       LogGroupName: /aws/lambda/receiptflow-processor
       RetentionInDays: 14
 
+  # ---------- Auth ----------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: receiptflow-users
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireUppercase: false
+          RequireSymbols: false
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      UserPoolTags:
+        project: receiptflow
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: receiptflow-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false              # browser apps can't keep a secret
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+      IdTokenValidity: 1
+      AccessTokenValidity: 1
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        IdToken: hours
+        AccessToken: hours
+        RefreshToken: days
+
+  # ---------- API ----------
+  ReceiptsApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Auth:
+        DefaultAuthorizer: CognitoAuthorizer
+        Authorizers:
+          CognitoAuthorizer:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience:
+                - !Ref UserPoolClient
+      CorsConfiguration:
+        AllowOrigins: ["*"]                # Part 4 narrows this to the CloudFront domain
+        AllowHeaders: [Authorization, Content-Type]
+        AllowMethods: [GET, POST, PATCH, OPTIONS]
+        MaxAge: 600
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      Tags:
+        project: receiptflow
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: receiptflow-api
+      CodeUri: functions/api/
+      Handler: app.handler
+      Timeout: 10
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ReceiptsTable
+          BUCKET_NAME: !Sub receiptflow-receipts-${AWS::AccountId}-${AWS::Region}
+          MAX_UPLOAD_BYTES: "5242880"
+          DAILY_UPLOAD_LIMIT: "50"
+      Policies:   # least privilege: no Textract, no deletes
+        - Statement:
+            - Effect: Allow
+              Action: [s3:PutObject, s3:GetObject]
+              Resource: !Sub arn:aws:s3:::receiptflow-receipts-${AWS::AccountId}-${AWS::Region}/receipts/*
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:UpdateItem]
+              Resource:
+                - !GetAtt ReceiptsTable.Arn
+                - !Sub ${ReceiptsTable.Arn}/index/*
+      Events:
+        CreateUpload:
+          Type: HttpApi
+          Properties: {ApiId: !Ref ReceiptsApi, Path: /uploads, Method: POST}
+        ListReceipts:
+          Type: HttpApi
+          Properties: {ApiId: !Ref ReceiptsApi, Path: /receipts, Method: GET}
+        GetReceipt:
+          Type: HttpApi
+          Properties: {ApiId: !Ref ReceiptsApi, Path: "/receipts/{id}", Method: GET}
+        UpdateReceipt:
+          Type: HttpApi
+          Properties: {ApiId: !Ref ReceiptsApi, Path: "/receipts/{id}", Method: PATCH}
+        Summary:
+          Type: HttpApi
+          Properties: {ApiId: !Ref ReceiptsApi, Path: /summary, Method: GET}
+
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/receiptflow-api
+      RetentionInDays: 14
+
   # ---------- Alerts ----------
   AlertsTopic:
     Type: AWS::SNS::Topic
@@ -187,6 +306,12 @@ Resources:
       OKActions: [!Ref AlertsTopic]
 
 Outputs:
+  ApiUrl:
+    Value: !Sub https://${ReceiptsApi}.execute-api.${AWS::Region}.amazonaws.com
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
   ReceiptsBucketName:
     Value: !Ref ReceiptsBucket
   TableName:

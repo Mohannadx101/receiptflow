@@ -1,13 +1,12 @@
 import os
-import sys
-from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "functions" / "processor"))
+from conftest import load_lambda
+
 os.environ.setdefault("TABLE_NAME", "test-table")
 os.environ.setdefault("AWS_DEFAULT_REGION", "eu-west-3")
 with mock.patch("boto3.client"), mock.patch("boto3.resource"):
-    import app  # noqa: E402
+    app = load_lambda("processor")
 
 
 def test_valid_png():

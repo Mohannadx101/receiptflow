@@ -1,16 +1,13 @@
 """End-to-end processor flow against fake S3/DynamoDB (moto) and a stubbed Textract."""
-import importlib
 import os
-import sys
-from pathlib import Path
 from unittest import mock
 
 import boto3
 import pytest
 from moto import mock_aws
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "functions" / "processor"))
-from test_parser import SAMPLE  # noqa: E402
+from conftest import load_lambda
+from test_parser import SAMPLE
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake image bytes"
 
@@ -26,8 +23,7 @@ def env():
             TableName="receiptflow", BillingMode="PAY_PER_REQUEST",
             AttributeDefinitions=[{"AttributeName": n, "AttributeType": "S"} for n in ("PK", "SK")],
             KeySchema=[{"AttributeName": "PK", "KeyType": "HASH"}, {"AttributeName": "SK", "KeyType": "RANGE"}])
-        import app
-        importlib.reload(app)
+        app = load_lambda("processor")
         app.textract = mock.MagicMock()
         app.textract.analyze_expense.return_value = SAMPLE
         yield app, s3, boto3.resource("dynamodb").Table("receiptflow")
@@ -84,3 +80,15 @@ def test_fallback_used_when_no_total(env):
     item = get(table, "ar")
     assert item["source"] == "text_fallback" and str(item["total"]) == "120.50"
     assert item["status"] == "NEEDS_REVIEW" and item["store"] == "صيدلية النور"
+
+
+def test_category_assigned(env):
+    app, s3, table = env
+    s3.put_object(Bucket="test-bucket", Key="receipts/u1/c1.png", Body=PNG)
+    app.textract.analyze_expense.return_value = {"ExpenseDocuments": [{"SummaryFields": [
+        {"Type": {"Text": "VENDOR_NAME"}, "ValueDetection": {"Text": "Carrefour Maadi", "Confidence": 99}},
+        {"Type": {"Text": "TOTAL"}, "ValueDetection": {"Text": "EGP 540.00", "Confidence": 99}},
+        {"Type": {"Text": "INVOICE_RECEIPT_DATE"}, "ValueDetection": {"Text": "20/11/2026", "Confidence": 99}}]}]}
+    app.process_receipt("test-bucket", "receipts/u1/c1.png")
+    item = get(table, "c1")
+    assert item["category"] == "Groceries" and item["status"] == "DONE" and item["currency"] == "EGP"

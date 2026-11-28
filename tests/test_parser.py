@@ -1,8 +1,6 @@
-import sys
 from decimal import Decimal
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "functions" / "processor"))
+from categories import categorize
 from receipt_parser import (parse_amount, parse_date, parse_expense,  # noqa: E402
                             parse_text_lines, review_reasons)
 
@@ -76,3 +74,12 @@ def test_fallback_no_total():
     r = parse_text_lines(["random text", "nothing here"])
     assert r["total"] is None
     assert "total_missing" in review_reasons(r, Decimal("85"))
+
+
+def test_categories():
+    assert categorize("CARREFOUR CITY STARS") == "Groceries"
+    assert categorize("صيدلية العزبي") == "Pharmacy"
+    assert categorize("Starbucks") == "Food"
+    assert categorize("Uber BV") == "Transport"
+    assert categorize("M") == "Other"
+    assert categorize(None) == "Other"

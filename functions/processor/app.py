@@ -15,6 +15,7 @@ from urllib.parse import unquote_plus
 import boto3
 from botocore.exceptions import ClientError
 
+from categories import categorize
 from receipt_parser import parse_expense, parse_text_lines, review_reasons
 
 log = logging.getLogger()
@@ -138,6 +139,6 @@ def process_receipt(bucket, key):
          store=data["store"], date=data["date"], dateRaw=data.get("date_raw"), total=data["total"],
          subtotal=data.get("subtotal"), tax=data.get("tax"), currency=data.get("currency"),
          confidence=data.get("confidence"), minConfidence=data.get("min_confidence"),
-         items=data.get("items"), source=data["source"])
+         items=data.get("items"), source=data["source"], category=categorize(data["store"]))
     log_event("receipt_saved", receiptId=receipt_id, status=status, store=data["store"],
               total=data["total"], reasons=",".join(reasons))
