@@ -21,3 +21,4 @@ receipt*.png
 receipt*.jpg
 fake.png
 broken.png
+*:Zone.Identifier
