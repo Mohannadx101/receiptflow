@@ -171,7 +171,7 @@ input:focus, select:focus { border-color: var(--stamp); outline: none; box-shado
 .badge-done { color: var(--done); background: var(--done-bg); }
 .badge-needs_review { color: var(--review); background: var(--review-bg); }
 .badge-duplicate { color: var(--muted); background: var(--dup-bg); }
-.badge-rejected { color: var(--bad); background: var(--bad-bg); }
+.badge-rejected, .badge-failed { color: var(--bad); background: var(--bad-bg); }
 .badge-processing { color: var(--stamp-ink); background: #e8ecff; }
 
 /* ---------- receipt detail ---------- */

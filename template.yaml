@@ -145,6 +145,7 @@ Resources:
           TABLE_NAME: !Ref ReceiptsTable
           CONFIDENCE_THRESHOLD: "85"
           MAX_UPLOAD_BYTES: "5242880"
+          MAX_RECEIVE_COUNT: "3"
       Policies:   # least privilege: read this bucket, write this table, two Textract actions
         - S3ReadPolicy:
             BucketName: !Sub receiptflow-receipts-${AWS::AccountId}-${AWS::Region}
@@ -359,6 +360,54 @@ Resources:
               StringEquals:
                 AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${WebDistribution}
 
+  # ---------- Monthly report ----------
+  SenderIdentity:
+    Type: AWS::SES::EmailIdentity       # SES emails you a link to confirm this address
+    Properties:
+      EmailIdentity: !Ref AlertEmail
+
+  ReportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: receiptflow-report
+      CodeUri: functions/report/
+      Handler: app.handler
+      Timeout: 300
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ReceiptsTable
+          USER_POOL_ID: !Ref UserPool
+          SENDER_EMAIL: !Ref AlertEmail
+          WEBSITE_URL: !Sub https://${WebDistribution.DomainName}
+      Policies:   # least privilege: read receipts, list users, send from one address
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub ${ReceiptsTable.Arn}/index/GSI1
+            - Effect: Allow
+              Action: cognito-idp:ListUsers
+              Resource: !GetAtt UserPool.Arn
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  ses:FromAddress: !Ref AlertEmail
+      Events:
+        Monthly:
+          Type: ScheduleV2
+          Properties:
+            Name: receiptflow-monthly-report
+            ScheduleExpression: cron(0 9 1 * ? *)       # 09:00 on the 1st of every month
+            ScheduleExpressionTimezone: Africa/Cairo
+            Description: Email each user last month's spending summary
+
+  ReportLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/receiptflow-report
+      RetentionInDays: 14
+
   # ---------- Alerts ----------
   AlertsTopic:
     Type: AWS::SNS::Topic
@@ -390,7 +439,87 @@ Resources:
       AlarmActions: [!Ref AlertsTopic]
       OKActions: [!Ref AlertsTopic]
 
+  ProcessorErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: receiptflow-processor-errors
+      AlarmDescription: The receipt processor failed at least once in 5 minutes
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProcessorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+
+  ApiErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: receiptflow-api-5xx
+      AlarmDescription: The API returned server errors (5xx) in the last 5 minutes
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions:
+        - Name: ApiId
+          Value: !Ref ReceiptsApi
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+
+  # ---------- Dashboard ----------
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: ReceiptFlow
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {"type": "text", "x": 0, "y": 0, "width": 24, "height": 2,
+             "properties": {"markdown": "# ReceiptFlow\nUpload -> S3 -> SQS -> Processor Lambda -> Textract -> DynamoDB. Website: https://${WebDistribution.DomainName}"}},
+            {"type": "metric", "x": 0, "y": 2, "width": 12, "height": 6,
+             "properties": {"title": "Receipts by result", "region": "${AWS::Region}", "stat": "Sum", "period": 300, "view": "timeSeries", "stacked": true,
+               "metrics": [["ReceiptFlow", "Receipts", "Status", "DONE"], ["...", "NEEDS_REVIEW"], ["...", "DUPLICATE"], ["...", "REJECTED"], ["...", "FAILED"]]}},
+            {"type": "metric", "x": 12, "y": 2, "width": 12, "height": 6,
+             "properties": {"title": "Upload to result (seconds)", "region": "${AWS::Region}", "period": 300, "view": "timeSeries",
+               "metrics": [["ReceiptFlow", "EndToEndSeconds", "Pipeline", "receipts", {"stat": "Average", "label": "average"}],
+                           ["...", {"stat": "p90", "label": "p90"}]]}},
+            {"type": "metric", "x": 0, "y": 8, "width": 8, "height": 6,
+             "properties": {"title": "Textract calls", "region": "${AWS::Region}", "stat": "Sum", "period": 300, "view": "timeSeries",
+               "metrics": [["AWS/Textract", "SuccessfulRequestCount", "Operation", "AnalyzeExpense"], ["...", "DetectDocumentText"]]}},
+            {"type": "metric", "x": 8, "y": 8, "width": 8, "height": 6,
+             "properties": {"title": "Queues", "region": "${AWS::Region}", "period": 60, "view": "timeSeries",
+               "metrics": [["AWS/SQS", "NumberOfMessagesReceived", "QueueName", "${ReceiptQueue.QueueName}", {"stat": "Sum", "label": "uploads received"}],
+                           ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", "${ReceiptQueue.QueueName}", {"stat": "Maximum", "label": "oldest waiting (s)"}],
+                           ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${ReceiptDLQ.QueueName}", {"stat": "Maximum", "label": "in dead-letter queue"}]]}},
+            {"type": "alarm", "x": 16, "y": 8, "width": 8, "height": 6,
+             "properties": {"title": "Alarms", "alarms": ["${DLQAlarm.Arn}", "${ProcessorErrorsAlarm.Arn}", "${ApiErrorsAlarm.Arn}"]}},
+            {"type": "metric", "x": 0, "y": 14, "width": 12, "height": 6,
+             "properties": {"title": "Lambda invocations and errors", "region": "${AWS::Region}", "stat": "Sum", "period": 300, "view": "timeSeries",
+               "metrics": [["AWS/Lambda", "Invocations", "FunctionName", "${ProcessorFunction}", {"label": "processor"}],
+                           ["...", "${ApiFunction}", {"label": "api"}],
+                           ["AWS/Lambda", "Errors", "FunctionName", "${ProcessorFunction}", {"label": "processor errors"}],
+                           ["...", "${ApiFunction}", {"label": "api errors"}]]}},
+            {"type": "metric", "x": 12, "y": 14, "width": 12, "height": 6,
+             "properties": {"title": "API requests and latency", "region": "${AWS::Region}", "period": 300, "view": "timeSeries",
+               "metrics": [["AWS/ApiGateway", "Count", "ApiId", "${ReceiptsApi}", {"stat": "Sum", "label": "requests"}],
+                           ["AWS/ApiGateway", "4xx", "ApiId", "${ReceiptsApi}", {"stat": "Sum", "label": "4xx"}],
+                           ["AWS/ApiGateway", "5xx", "ApiId", "${ReceiptsApi}", {"stat": "Sum", "label": "5xx"}],
+                           ["AWS/ApiGateway", "Latency", "ApiId", "${ReceiptsApi}", {"stat": "p90", "label": "p90 latency (ms)", "yAxis": "right"}]]}}
+          ]
+        }
+
 Outputs:
+  DashboardUrl:
+    Value: !Sub https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards/dashboard/ReceiptFlow
   WebsiteUrl:
     Value: !Sub https://${WebDistribution.DomainName}
   WebBucketName:

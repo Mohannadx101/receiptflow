@@ -1,13 +1,15 @@
 """Processor Lambda: SQS (S3 upload events) -> checks -> Textract -> DynamoDB.
 
-Receipt statuses: PROCESSING -> DONE | NEEDS_REVIEW | DUPLICATE | REJECTED
-A message that keeps failing (e.g. Textract can't read the file) is retried by SQS
-and moves to the dead-letter queue after 3 attempts.
+Receipt statuses: PROCESSING -> DONE | NEEDS_REVIEW | DUPLICATE | REJECTED | FAILED
+A message that keeps failing (e.g. Textract can't read the file) is retried by SQS.
+On the last attempt the receipt is marked FAILED, and SQS moves the message to the
+dead-letter queue, where it stays for inspection (and the DLQ alarm fires).
 """
 import hashlib
 import json
 import logging
 import os
+import time
 from datetime import datetime, timezone
 from decimal import Decimal
 from urllib.parse import unquote_plus
@@ -27,6 +29,7 @@ ddb = boto3.client("dynamodb")
 table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
 
 THRESHOLD = Decimal(os.environ.get("CONFIDENCE_THRESHOLD", "85"))
+MAX_RECEIVES = int(os.environ.get("MAX_RECEIVE_COUNT", "3"))
 MAX_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
 ALLOWED = {".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89PNG", ".pdf": b"%PDF"}
 
@@ -36,10 +39,52 @@ def handler(event, context):
     for message in event["Records"]:
         try:
             process_message(message)
-        except Exception:
+        except Exception as err:
             log.exception("Failed message %s", message["messageId"])
+            attempt = int(message.get("attributes", {}).get("ApproximateReceiveCount", "1"))
+            if attempt >= MAX_RECEIVES:
+                mark_failed(message, err)              # last try: tell the user instead of "Reading..." forever
             failures.append({"itemIdentifier": message["messageId"]})  # only this one is retried
     return {"batchItemFailures": failures}
+
+
+def receipt_keys(message):
+    """(bucket, key) pairs inside an SQS message that carries an S3 event."""
+    try:
+        body = json.loads(message["body"])
+        return [(r["s3"]["bucket"]["name"], unquote_plus(r["s3"]["object"]["key"])) for r in body.get("Records", [])]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+def mark_failed(message, err):
+    for _, key in receipt_keys(message):
+        parts = key.split("/")
+        if len(parts) != 3:
+            continue
+        user_id, receipt_id = parts[1], os.path.splitext(parts[2])[0]
+        try:
+            table.update_item(
+                Key={"PK": f"USER#{user_id}", "SK": f"RECEIPT#{receipt_id}"},
+                UpdateExpression="SET #s = :f, failureReason = :r, updatedAt = :t, s3Key = :k, receiptId = :id",
+                ExpressionAttributeNames={"#s": "status"},
+                ExpressionAttributeValues={":f": "FAILED", ":r": type(err).__name__, ":k": key, ":id": receipt_id,
+                                           ":t": datetime.now(timezone.utc).isoformat()},
+            )
+            metric("Receipts", Status="FAILED")
+            log_event("receipt_failed", receiptId=receipt_id, error=type(err).__name__)
+        except Exception:
+            log.exception("Could not mark %s as FAILED", key)
+
+
+def metric(name, value=1, unit="Count", **dimensions):
+    """Publish a custom CloudWatch metric through a log line (Embedded Metric Format, no API call)."""
+    print(json.dumps({
+        "_aws": {"Timestamp": int(time.time() * 1000), "CloudWatchMetrics": [{
+            "Namespace": "ReceiptFlow", "Dimensions": [list(dimensions)],
+            "Metrics": [{"Name": name, "Unit": unit}]}]},
+        name: value, **dimensions,
+    }))
 
 
 def process_message(message):
@@ -47,7 +92,14 @@ def process_message(message):
     if body.get("Event") == "s3:TestEvent":
         return
     for record in body.get("Records", []):
-        process_receipt(record["s3"]["bucket"]["name"], unquote_plus(record["s3"]["object"]["key"]))
+        status = process_receipt(record["s3"]["bucket"]["name"], unquote_plus(record["s3"]["object"]["key"]))
+        if status:
+            metric("Receipts", Status=status)
+            uploaded = record.get("eventTime")
+            if uploaded and status in ("DONE", "NEEDS_REVIEW"):
+                started = datetime.fromisoformat(uploaded.replace("Z", "+00:00"))
+                seconds = (datetime.now(timezone.utc) - started).total_seconds()
+                metric("EndToEndSeconds", round(seconds, 2), unit="Seconds", Pipeline="receipts")
 
 
 def log_event(name, **fields):
@@ -113,7 +165,7 @@ def process_receipt(bucket, key):
     parts = key.split("/")                      # receipts/<userId>/<receiptId>.<ext>
     if len(parts) != 3 or not parts[2]:
         log.warning("Skipping unexpected key %s", key)
-        return
+        return None
     user_id, receipt_id = parts[1], os.path.splitext(parts[2])[0]
 
     obj = s3.get_object(Bucket=bucket, Key=key)
@@ -122,14 +174,14 @@ def process_receipt(bucket, key):
     if reason:
         save(user_id, receipt_id, s3Key=key, status="REJECTED", reviewReasons=[reason])
         log_event("receipt_rejected", receiptId=receipt_id, reason=reason)
-        return                                  # permanent problem: don't retry
+        return "REJECTED"                       # permanent problem: don't retry
 
     digest = hashlib.sha256(body).hexdigest()
     original = claim_hash(user_id, digest, receipt_id)
     if original:
         save(user_id, receipt_id, s3Key=key, status="DUPLICATE", duplicateOf=original, imageHash=digest)
         log_event("receipt_duplicate", receiptId=receipt_id, duplicateOf=original)
-        return                                  # no Textract call, no double counting
+        return "DUPLICATE"                      # no Textract call, no double counting
 
     save(user_id, receipt_id, s3Key=key, status="PROCESSING", imageHash=digest)
     data = extract(bucket, key)                 # Textract errors raise -> SQS retry -> DLQ
@@ -142,3 +194,4 @@ def process_receipt(bucket, key):
          items=data.get("items"), source=data["source"], category=categorize(data["store"]))
     log_event("receipt_saved", receiptId=receipt_id, status=status, store=data["store"],
               total=data["total"], reasons=",".join(reasons))
+    return status

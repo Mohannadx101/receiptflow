@@ -101,7 +101,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
             <li key={r.receiptId}>
               <a href={`#/receipts/${r.receiptId}`} className="receipt-row">
                 <span className="row-main">
-                  <span className="row-store">{r.store ?? (r.status === "DUPLICATE" ? "Already uploaded" : r.status === "REJECTED" ? "Unreadable file" : "Unknown store")}</span>
+                  <span className="row-store">{r.store ?? (r.status === "DUPLICATE" ? "Already uploaded" : r.status === "REJECTED" || r.status === "FAILED" ? "Unreadable file" : "Unknown store")}</span>
                   <span className="row-meta muted">{shortDate(r.date)}{r.category ? `, ${r.category}` : ""}</span>
                 </span>
                 <StatusBadge status={r.status} />

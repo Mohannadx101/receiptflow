@@ -58,6 +58,11 @@ export default function ReceiptView({ id, onSignedOut }: { id: string; onSignedO
               {receipt.duplicateOf && <a href={`#/receipts/${receipt.duplicateOf}`}>Open the original</a>}
             </p>
           )}
+          {receipt.status === "FAILED" && (
+            <p className="review-box">
+              We tried three times and couldn't read this file. It may be damaged. Take a new photo and upload it again.
+            </p>
+          )}
           {receipt.status === "REJECTED" && (
             <p className="review-box">This file isn't a readable JPG, PNG or PDF, so it wasn't processed.</p>
           )}

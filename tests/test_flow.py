@@ -92,3 +92,25 @@ def test_category_assigned(env):
     app.process_receipt("test-bucket", "receipts/u1/c1.png")
     item = get(table, "c1")
     assert item["category"] == "Groceries" and item["status"] == "DONE" and item["currency"] == "EGP"
+
+
+def test_last_attempt_marks_failed(env):
+    app, s3, table = env
+    s3.put_object(Bucket="test-bucket", Key="receipts/u1/bad2.png", Body=PNG)
+    app.textract.analyze_expense.side_effect = Exception("UnsupportedDocumentException")
+    body = '{"Records":[{"eventTime":"2026-11-28T10:00:00.000Z","s3":{"bucket":{"name":"test-bucket"},"object":{"key":"receipts/u1/bad2.png"}}}]}'
+    msg = {"messageId": "m1", "body": body, "attributes": {"ApproximateReceiveCount": "2"}}
+    assert app.handler({"Records": [msg]}, None) == {"batchItemFailures": [{"itemIdentifier": "m1"}]}
+    assert get(table, "bad2")["status"] == "PROCESSING"            # not the last try yet
+    msg["attributes"]["ApproximateReceiveCount"] = "3"
+    assert app.handler({"Records": [msg]}, None) == {"batchItemFailures": [{"itemIdentifier": "m1"}]}
+    assert get(table, "bad2")["status"] == "FAILED"                # last try: user sees it failed
+
+
+def test_metrics_are_emitted(env, capsys):
+    app, s3, table = env
+    s3.put_object(Bucket="test-bucket", Key="receipts/u1/m1.png", Body=PNG)
+    body = '{"Records":[{"eventTime":"2026-11-28T10:00:00.000Z","s3":{"bucket":{"name":"test-bucket"},"object":{"key":"receipts/u1/m1.png"}}}]}'
+    app.handler({"Records": [{"messageId": "x", "body": body, "attributes": {"ApproximateReceiveCount": "1"}}]}, None)
+    out = capsys.readouterr().out
+    assert '"Status": "NEEDS_REVIEW"' in out and '"EndToEndSeconds"' in out

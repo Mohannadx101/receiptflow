@@ -1,4 +1,4 @@
-export type Status = "PROCESSING" | "DONE" | "NEEDS_REVIEW" | "DUPLICATE" | "REJECTED";
+export type Status = "PROCESSING" | "DONE" | "NEEDS_REVIEW" | "DUPLICATE" | "REJECTED" | "FAILED";
 
 export const CATEGORIES = ["Groceries", "Food", "Transport", "Pharmacy", "Shopping", "Other"] as const;
 export type Category = (typeof CATEGORIES)[number];

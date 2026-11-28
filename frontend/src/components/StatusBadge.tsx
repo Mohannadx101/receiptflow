@@ -6,6 +6,7 @@ const LABELS: Record<Status, string> = {
   NEEDS_REVIEW: "Needs review",
   DUPLICATE: "Duplicate",
   REJECTED: "Rejected",
+  FAILED: "Couldn't read",
 };
 
 export default function StatusBadge({ status }: { status: Status }) {
