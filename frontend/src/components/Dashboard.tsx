@@ -29,7 +29,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
   useEffect(() => { load(); }, [load]);
 
   const inMonth = (receipts ?? []).filter((r) => r.date?.startsWith(month));
-  const undated = (receipts ?? []).filter((r) => !r.date);
+  const undated = (receipts ?? []).filter((r) => !r.date && r.updatedAt?.startsWith(month));
   const toReview = (receipts ?? []).filter((r) => r.status === "NEEDS_REVIEW");
   const shown = filter === "review" ? toReview : [...inMonth, ...undated];
   const currency = inMonth.find((r) => r.currency)?.currency ?? "EGP";
