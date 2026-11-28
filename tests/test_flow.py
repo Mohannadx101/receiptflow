@@ -24,6 +24,7 @@ def env():
             AttributeDefinitions=[{"AttributeName": n, "AttributeType": "S"} for n in ("PK", "SK")],
             KeySchema=[{"AttributeName": "PK", "KeyType": "HASH"}, {"AttributeName": "SK", "KeyType": "RANGE"}])
         app = load_lambda("processor")
+        app.DAILY_LIMIT = 200
         app.textract = mock.MagicMock()
         app.textract.analyze_expense.return_value = SAMPLE
         yield app, s3, boto3.resource("dynamodb").Table("receiptflow")
@@ -114,3 +115,24 @@ def test_metrics_are_emitted(env, capsys):
     app.handler({"Records": [{"messageId": "x", "body": body, "attributes": {"ApproximateReceiveCount": "1"}}]}, None)
     out = capsys.readouterr().out
     assert '"Status": "NEEDS_REVIEW"' in out and '"EndToEndSeconds"' in out
+
+
+def test_daily_limit_caps_textract(env):
+    app, s3, table = env
+    app.DAILY_LIMIT = 2
+    for i in range(3):
+        s3.put_object(Bucket="test-bucket", Key=f"receipts/u1/d{i}.png", Body=PNG + bytes([i]))
+        app.process_receipt("test-bucket", f"receipts/u1/d{i}.png")
+    assert app.textract.analyze_expense.call_count == 2                # third receipt never reached Textract
+    third = get(table, "d2")
+    assert third["status"] == "NEEDS_REVIEW" and third["reviewReasons"] == ["daily_limit_reached"]
+    hash_items = table.scan(FilterExpression="begins_with(PK, :h)", ExpressionAttributeValues={":h": "HASH#"})["Items"]
+    assert len(hash_items) == 2                                        # hash released: re-upload works tomorrow
+
+
+def test_retry_does_not_use_budget_twice(env):
+    app, s3, table = env
+    app.DAILY_LIMIT = 1
+    assert app.use_daily_budget("r1") is True
+    assert app.use_daily_budget("r1") is True                          # SQS retry of the same receipt
+    assert app.use_daily_budget("r2") is False                         # a new receipt is over the limit

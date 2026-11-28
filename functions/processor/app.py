@@ -30,6 +30,7 @@ table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
 
 THRESHOLD = Decimal(os.environ.get("CONFIDENCE_THRESHOLD", "85"))
 MAX_RECEIVES = int(os.environ.get("MAX_RECEIVE_COUNT", "3"))
+DAILY_LIMIT = int(os.environ.get("DAILY_TEXTRACT_LIMIT", "200"))   # whole-app cap on receipts read per day
 MAX_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
 ALLOWED = {".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89PNG", ".pdf": b"%PDF"}
 
@@ -146,6 +147,33 @@ def claim_hash(user_id, digest, receipt_id):
         return None if original == receipt_id else original   # same id = SQS retry, not a duplicate
 
 
+def use_daily_budget(receipt_id):
+    """Count this receipt against the app-wide daily Textract limit. False when the limit is reached.
+
+    Caps the bill no matter how many accounts exist: at most DAILY_LIMIT receipts are read per day.
+    A retry of the same receipt is not counted twice.
+    """
+    today = datetime.now(timezone.utc).date().isoformat()
+    try:
+        ddb.update_item(
+            TableName=table.name,
+            Key={"PK": {"S": "GLOBAL#textract"}, "SK": {"S": f"DAY#{today}"}},
+            UpdateExpression="ADD calls :one, receipts :id SET #ttl = :ttl",
+            ConditionExpression="(attribute_not_exists(calls) OR calls < :max) AND NOT contains(receipts, :rid)",
+            ExpressionAttributeNames={"#ttl": "ttl"},
+            ExpressionAttributeValues={":one": {"N": "1"}, ":max": {"N": str(DAILY_LIMIT)},
+                                       ":id": {"SS": [receipt_id]}, ":rid": {"S": receipt_id},
+                                       ":ttl": {"N": str(int(time.time()) + 3 * 86400)}},
+            ReturnValuesOnConditionCheckFailure="ALL_OLD",
+        )
+        return True
+    except ClientError as e:
+        if e.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        old = e.response.get("Item", {})
+        return receipt_id in old.get("receipts", {}).get("SS", [])   # already counted = SQS retry, let it through
+
+
 def extract(bucket, key):
     doc = {"S3Object": {"Bucket": bucket, "Name": key}}
     data = parse_expense(textract.analyze_expense(Document=doc))
@@ -182,6 +210,15 @@ def process_receipt(bucket, key):
         save(user_id, receipt_id, s3Key=key, status="DUPLICATE", duplicateOf=original, imageHash=digest)
         log_event("receipt_duplicate", receiptId=receipt_id, duplicateOf=original)
         return "DUPLICATE"                      # no Textract call, no double counting
+
+    if not use_daily_budget(receipt_id):
+        # Free the image hash so the same photo can be uploaded again tomorrow
+        ddb.delete_item(TableName=table.name, Key={"PK": {"S": f"HASH#{digest}"}, "SK": {"S": f"USER#{user_id}"}})
+        save(user_id, receipt_id, s3Key=key, status="NEEDS_REVIEW", reviewReasons=["daily_limit_reached"],
+             category="Other")
+        metric("DailyLimitHit", Pipeline="receipts")
+        log_event("daily_limit_reached", receiptId=receipt_id, limit=DAILY_LIMIT)
+        return "NEEDS_REVIEW"
 
     save(user_id, receipt_id, s3Key=key, status="PROCESSING", imageHash=digest)
     data = extract(bucket, key)                 # Textract errors raise -> SQS retry -> DLQ

@@ -34,6 +34,7 @@ const REASONS: Record<string, string> = {
   total_missing: "No total was found",
   date_missing: "No date was found",
   fallback_ocr: "Read with the backup text scanner (common for Arabic receipts)",
+  daily_limit_reached: "Today's reading limit was reached. Enter the details yourself, or upload the photo again tomorrow",
 };
 
 export function reasonText(code: string) {

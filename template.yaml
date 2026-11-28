@@ -146,12 +146,16 @@ Resources:
           CONFIDENCE_THRESHOLD: "85"
           MAX_UPLOAD_BYTES: "5242880"
           MAX_RECEIVE_COUNT: "3"
+          DAILY_TEXTRACT_LIMIT: "200"   # hard cap on the bill: at most ~200 receipts read per day (~$2.30)
       Policies:   # least privilege: read this bucket, write this table, two Textract actions
         - S3ReadPolicy:
             BucketName: !Sub receiptflow-receipts-${AWS::AccountId}-${AWS::Region}
         - DynamoDBWritePolicy:
             TableName: !Ref ReceiptsTable
         - Statement:
+            - Effect: Allow
+              Action: dynamodb:DeleteItem      # only to release an image hash when the daily limit is hit
+              Resource: !GetAtt ReceiptsTable.Arn
             - Effect: Allow
               Action:
                 - textract:AnalyzeExpense
@@ -457,6 +461,24 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertsTopic]
 
+  DailyLimitAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: receiptflow-daily-limit-reached
+      AlarmDescription: The app-wide daily Textract limit was reached; new receipts are not being read until tomorrow (UTC)
+      Namespace: ReceiptFlow
+      MetricName: DailyLimitHit
+      Dimensions:
+        - Name: Pipeline
+          Value: receipts
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+
   ApiErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -501,7 +523,7 @@ Resources:
                            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", "${ReceiptQueue.QueueName}", {"stat": "Maximum", "label": "oldest waiting (s)"}],
                            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${ReceiptDLQ.QueueName}", {"stat": "Maximum", "label": "in dead-letter queue"}]]}},
             {"type": "alarm", "x": 16, "y": 8, "width": 8, "height": 6,
-             "properties": {"title": "Alarms", "alarms": ["${DLQAlarm.Arn}", "${ProcessorErrorsAlarm.Arn}", "${ApiErrorsAlarm.Arn}"]}},
+             "properties": {"title": "Alarms", "alarms": ["${DLQAlarm.Arn}", "${ProcessorErrorsAlarm.Arn}", "${ApiErrorsAlarm.Arn}", "${DailyLimitAlarm.Arn}"]}},
             {"type": "metric", "x": 0, "y": 14, "width": 12, "height": 6,
              "properties": {"title": "Lambda invocations and errors", "region": "${AWS::Region}", "stat": "Sum", "period": 300, "view": "timeSeries",
                "metrics": [["AWS/Lambda", "Invocations", "FunctionName", "${ProcessorFunction}", {"label": "processor"}],

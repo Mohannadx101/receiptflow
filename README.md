@@ -55,7 +55,7 @@ Built as the Cloud Computing course project (Fall 2026) at Future University in 
 - **Least privilege:** each Lambda has its own role. The processor can only read the receipts bucket, call two Textract actions and write to the table. The API can't call Textract or delete anything. The report can only query one index, list users and send from one address.
 - **Private storage:** both buckets block all public access. Images are only reachable through 5-minute presigned URLs; the website only through CloudFront (Origin Access Control).
 - **Input checks:** S3 enforces the 5 MB limit in the presigned upload policy, and the processor checks the file's real content, not just its extension.
-- **Abuse limits:** API throttling (10 requests/s) and 50 uploads per user per day.
+- **Abuse limits:** API throttling (10 requests/s), 50 uploads per user per day, and an app-wide cap of 200 receipts read per day, so the Textract bill has a hard ceiling (about $2.30/day) however many accounts exist. Hitting the cap emails an alert.
 - **No stored keys:** GitHub Actions deploys through an OIDC role that only approved deploys from the `production` environment of this repository can assume.
 - **CORS** is locked to the website's domain.
 
@@ -69,7 +69,7 @@ Textract is almost the whole bill, at about $0.01 per receipt. Everything else s
 | 100 users, 30 receipts each | 3,000 | ~$31 |
 | 1,000 users, 30 receipts each | 30,000 | ~$305 |
 
-Duplicate detection and the daily upload limit keep Textract costs from being run up.
+Duplicate detection, the per-user upload limit and the app-wide daily cap keep Textract costs from being run up.
 
 ## Run it yourself
 
