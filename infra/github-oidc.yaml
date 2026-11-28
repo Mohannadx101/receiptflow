@@ -40,7 +40,7 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
               StringLike:
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubOwner}/${RepoName}:environment:production
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubOwner}@151975004/${RepoName}@1475506489:environment:production
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/PowerUserAccess   # everything except IAM...
       Policies:
