@@ -5,7 +5,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 cat > "$1" <<JSON
 {
   "apiUrl": "$("$DIR/stack_output.sh" ApiUrl)",
-  "region": "$(aws configure get region)",
+  "region": "${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region || echo eu-west-3)}}",
   "userPoolClientId": "$("$DIR/stack_output.sh" UserPoolClientId)"
 }
 JSON
