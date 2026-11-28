@@ -1,0 +1,7 @@
+.aws-sam/
+__pycache__/
+.venv/
+*.pyc
+samconfig.toml.bak
+receipt*.png
+receipt*.jpg

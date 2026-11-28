@@ -1,0 +1,144 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: ReceiptFlow - serverless receipt scanner (Part 1, core pipeline)
+
+Globals:
+  Function:
+    Runtime: python3.14
+    Architectures: [arm64]
+    MemorySize: 256
+    Timeout: 30
+    Tags:
+      project: receiptflow
+
+Resources:
+  # ---------- Storage ----------
+  ReceiptsBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: ReceiptQueuePolicy   # S3 checks it can send to the queue when the bucket is created
+    Properties:
+      BucketName: !Sub receiptflow-receipts-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:*
+            Queue: !GetAtt ReceiptQueue.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: receipts/
+      Tags:
+        - Key: project
+          Value: receiptflow
+
+  ReceiptsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: receiptflow
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      Tags:
+        - Key: project
+          Value: receiptflow
+
+  # ---------- Queues ----------
+  ReceiptDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: receiptflow-dlq
+      MessageRetentionPeriod: 1209600   # 14 days
+      Tags:
+        - Key: project
+          Value: receiptflow
+
+  ReceiptQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: receiptflow-uploads
+      VisibilityTimeout: 180            # 6x the Lambda timeout, as AWS recommends
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ReceiptDLQ.Arn
+        maxReceiveCount: 3              # after 3 failed tries -> DLQ
+      Tags:
+        - Key: project
+          Value: receiptflow
+
+  ReceiptQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref ReceiptQueue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowReceiptsBucketOnly
+            Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt ReceiptQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Sub arn:aws:s3:::receiptflow-receipts-${AWS::AccountId}-${AWS::Region}
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  # ---------- Processing ----------
+  ProcessorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: receiptflow-processor
+      CodeUri: functions/processor/
+      Handler: app.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ReceiptsTable
+      Policies:   # least privilege: read this bucket, write this table, call Textract
+        - S3ReadPolicy:
+            BucketName: !Sub receiptflow-receipts-${AWS::AccountId}-${AWS::Region}
+        - DynamoDBWritePolicy:
+            TableName: !Ref ReceiptsTable
+        - Statement:
+            - Effect: Allow
+              Action: textract:AnalyzeExpense
+              Resource: "*"
+      Events:
+        Uploads:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt ReceiptQueue.Arn
+            BatchSize: 5
+            FunctionResponseTypes: [ReportBatchItemFailures]
+
+  ProcessorLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/receiptflow-processor
+      RetentionInDays: 14
+
+Outputs:
+  ReceiptsBucketName:
+    Value: !Ref ReceiptsBucket
+  TableName:
+    Value: !Ref ReceiptsTable
+  UploadQueueUrl:
+    Value: !Ref ReceiptQueue
+  DeadLetterQueueUrl:
+    Value: !Ref ReceiptDLQ
