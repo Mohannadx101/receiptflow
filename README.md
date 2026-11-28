@@ -6,7 +6,10 @@ Snap a photo of a receipt and ReceiptFlow reads the store, date and total, files
 
 Built as the Cloud Computing course project (Fall 2026) at Future University in Egypt.
 
-![Demo](docs/demo.gif)
+
+
+https://github.com/user-attachments/assets/b34952c1-346d-4c6a-863e-891586151f51
+
 
 ## Architecture
 
