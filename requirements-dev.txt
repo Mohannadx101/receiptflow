@@ -1,3 +1,4 @@
 pytest
 boto3
-moto[s3,dynamodb]
+moto[s3,dynamodb,cognitoidp,ses,sesv2]
+cfn-lint

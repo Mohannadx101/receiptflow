@@ -1,7 +1,23 @@
+# build output
 .aws-sam/
+frontend/node_modules/
+frontend/dist/
+frontend/public/config.json
+
+# python
 __pycache__/
-.venv/
 *.pyc
+.venv/
+.pytest_cache/
+
+# local-only: deploy settings contain your email
+samconfig.toml
 samconfig.toml.bak
+out.json
+.env
+
+# test images
 receipt*.png
 receipt*.jpg
+fake.png
+broken.png
