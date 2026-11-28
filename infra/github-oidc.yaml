@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
   Lets GitHub Actions deploy ReceiptFlow without stored AWS keys (OpenID Connect).
-  Only the main branch of the given repository can assume the deploy role.
+  Only jobs in the approved "production" environment of the given repository can assume the deploy role.
   Deploy once by hand:  aws cloudformation deploy --template-file infra/github-oidc.yaml
   --stack-name receiptflow-github --capabilities CAPABILITY_NAMED_IAM
 
@@ -27,7 +27,7 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: receiptflow-github-deploy
-      Description: Assumed by GitHub Actions (main branch only) to deploy ReceiptFlow
+      Description: Assumed by GitHub Actions (production environment only) to deploy ReceiptFlow
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -40,7 +40,7 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
               StringLike:
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubOwner}/${RepoName}:ref:refs/heads/main
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubOwner}/${RepoName}:environment:production
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/PowerUserAccess   # everything except IAM...
       Policies:

@@ -56,7 +56,7 @@ Built as the Cloud Computing course project (Fall 2026) at Future University in 
 - **Private storage:** both buckets block all public access. Images are only reachable through 5-minute presigned URLs; the website only through CloudFront (Origin Access Control).
 - **Input checks:** S3 enforces the 5 MB limit in the presigned upload policy, and the processor checks the file's real content, not just its extension.
 - **Abuse limits:** API throttling (10 requests/s) and 50 uploads per user per day.
-- **No stored keys:** GitHub Actions deploys through an OIDC role that only the `main` branch of this repository can assume.
+- **No stored keys:** GitHub Actions deploys through an OIDC role that only approved deploys from the `production` environment of this repository can assume.
 - **CORS** is locked to the website's domain.
 
 ## Cost
